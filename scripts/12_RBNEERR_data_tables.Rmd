@@ -1,0 +1,981 @@
+---
+title: "Rookery Bay Scout Data"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: yes
+    toc_depth: 3
+    toc_float: true
+    self_contained: TRUE
+    df_print: paged
+editor_options: 
+  markdown: 
+    wrap: sentence
+  chunk_output_type: inline
+---
+
+
+
+```{r loading libraries, include=FALSE}
+library(adehabitatHR)
+library(amt)
+library(ggplot2)
+library(dplyr)
+library(strex)
+library(tidyverse)
+library(gtsummary)
+library(gt)
+library(ggmap)
+library(geosphere)
+library(flextable)
+library(kableExtra)
+library(knitr)
+library(hrbrthemes)
+library(viridis)
+library(lubridate)
+library(sf)
+library(raster)
+library(tibble)
+library(tidyr)
+library(fossil)                                     # for earth.dist(...)
+library(data.table)
+
+opts_knit$set(global.par = TRUE)
+
+
+```
+
+```{r reading in data, include = FALSE}
+#disable scientific notation
+options(scipen=999)
+
+#read in data
+removal<-read.csv("..\\data\\removal.scout.csv") #removals
+df<-read.csv("../data/telem.total.csv") #telemetry dataframe
+summary.oct<-read.csv("../data/summary_table_OCT.csv") #summary stats
+summary.nov<-read.csv("../data/summary_table_NOV.csv") #summary stats
+kml_boundary <- sf::read_sf("..\\shapefiles\\removal_boundaryKML.kml") #for RBNERR
+
+```
+
+```{r preparing data, include = FALSE}
+
+#giving translocated individuals a new id and name
+#df$Snake_ID<-ifelse(df$Location=="T",paste(df$Snake_ID,"-T",sep=""),df$Snake_ID)
+#df$Snake_Name<-ifelse(df$Location=="T",paste(df$Snake_Name,"-T",sep=""),df$Snake_Name)
+
+#fix or remove rows that are missing ids
+df<-df %>% filter(!(is.na(df$Snake_ID) & df$Snake_Sex=="Female"))
+df<-df %>% filter(!(is.na(df$Snake_ID) & df$Time== 1412))
+df$Snake_Name<-ifelse(is.na(df$Snake_ID) & df$Time == 1200, "Mikey",df$Snake_Name)
+df$Snake_ID<-ifelse(is.na(df$Snake_ID) & df$Time == 1200, "PYBI_73",df$Snake_ID)
+df<-df %>% filter(!(is.na(df$Snake_ID) & df$Time==1520))
+df$Snake_Name<-ifelse(is.na(df$Snake_ID) & df$Time == 1328, "Nice",df$Snake_Name)
+df$Snake_ID<-ifelse(is.na(df$Snake_ID) & df$Time == 1328, "PYBI_69",df$Snake_ID)
+df<-df %>% dplyr::filter(!(GlobalID_2 == "{8A6DB50F-646A-4F3E-AAD6-456F2A536860}")) #remove incorrect bobby jo point
+
+#remove rogue 1, rogue 2, and caesar
+df<-df %>% filter(df$Snake_Name !="Rogue 1" & df$Snake_Name != "Rogue 2" & df$Snake_Name != "Caesar")
+
+#filter removals to just scout method
+removal<-removal %>% filter(Method=="Scout" & Entity == "COSWFL")
+
+#fix missing year value
+df$Date<-as.Date(df$Date, format = "%Y-%m-%d") #format date column
+removal$Date<-as.Date(removal$Date, format = "%Y-%m-%d") #format date column
+df$Year<-year(df$Date) #recreate year column
+
+#fixing blank scout names in removal database
+removal$Sentinel<-ifelse(removal$Additional_ID == "PYBI-114", "KJ", removal$Sentinel)
+removal$Sentinel<-ifelse(removal$ID == "BP01-06MAR24", "Vlad", removal$Sentinel)
+removal$Sentinel<-ifelse(removal$ID == "BP02-06MAR24", "Vlad", removal$Sentinel)
+removal$ID<-ifelse(removal$ID == "BP01- 08MAR24", "BP01-08MAR24", removal$ID)
+removal$Sentinel<-ifelse(removal$ID == "BP01-08MAR24", "Eddie", removal$Sentinel)
+removal$Sentinel<-ifelse(removal$ID == "BP01-11MAR24", "Abe", removal$Sentinel)
+removal$Sentinel<-ifelse(removal$ID == "BP01-12MAR24", "Ronin", removal$Sentinel)
+removal$Sentinel<-ifelse(removal$ID == "BP01-02JAN25", "Pacino", removal$Sentinel)
+removal$Sentinel<-ifelse(removal$Sentinel == "Bobby Rubino", "Bobby Jo", removal$Sentinel)
+removal$Sentinel<-ifelse(removal$Sentinel == "Joey", "Bobby Jo", removal$Sentinel)
+removal$Sentinel<-ifelse(removal$Sentinel == "Harriett", "Harriet", removal$Sentinel)
+removal$Sentinel<-ifelse(removal$Sentinel == "Darryl McLovin", "McLovin", removal$Sentinel)
+removal$Sentinel<-ifelse(removal$Sentinel == "Timmy", "Timmy T", removal$Sentinel)
+removal$Sentinel<-ifelse(removal$Sentinel == "Cash", "Ca$h", removal$Sentinel)
+removal$Sentinel<-ifelse(removal$Sentinel == "Jaegar", "Jaeger", removal$Sentinel)
+removal$Sentinel<-ifelse(removal$Sentinel == "Dos Equis", "XX", removal$Sentinel)
+
+#add custom ID-Year identification tag to telemetry and removal databases
+names.ids<-df %>% dplyr::select(4,5) %>% unique() #create a df pairing unique names with ids
+
+#change column name to sentinel
+colnames(names.ids)[2] <- 'Sentinel'
+
+#merge removal df with id-year identification data
+removal<-merge(removal, names.ids, by=intersect(names(removal), names(names.ids)), all.x=TRUE) #merge id-name df with removal df to add snake ids to removal df
+
+#remove unnecessary columns from dataframes
+removal<-removal %>% dplyr::select(-2)
+#df<-df %>% dplyr::select(-1)
+
+#fixing removal rows with incorrect years
+removal$Year<-ifelse(removal$ID == "BP01-19JAN24" | removal$ID == "BP03-21FEB24",2024,removal$Year)
+
+#add a season column for both the telemetry and removal dataframes
+#define a function to identify the breeding season
+season<-function(x){ifelse(
+  x[['Date']] >= ymd(paste0(x[['Year']],"-01-01")) & 
+    x[['Date']] <= ymd(paste0(x[['Year']],"-10-14")),
+  paste(as.numeric(x[['Year']])-1,"-",x[['Year']],sep=""), 
+  paste(x[['Year']],"-",as.numeric(x[['Year']])+1,sep=""))
+}
+
+#apply the function
+df$season<-apply(df, 1, season)
+removal$season<-apply(removal, 1, season)
+
+# df$season<-NA
+# df$season<-ifelse(df$Date>=as.Date("2012-10-15",format="%Y-%m-%d") & df$Date<=as.Date("2013-10-14",format="%Y-%m-%d"),"2012-2013",df$season)
+# df$season<-ifelse(df$Date>=as.Date("2013-10-15",format="%Y-%m-%d") & df$Date<=as.Date("2014-10-14",format="%Y-%m-%d"),"2013-2014",df$season)
+# df$season<-ifelse(df$Date>=as.Date("2014-10-15",format="%Y-%m-%d") & df$Date<=as.Date("2015-10-14",format="%Y-%m-%d"),"2014-2015",df$season)
+# df$season<-ifelse(df$Date>=as.Date("2015-10-15",format="%Y-%m-%d") & df$Date<=as.Date("2016-10-14",format="%Y-%m-%d"),"2015-2016",df$season)
+# df$season<-ifelse(df$Date>=as.Date("2016-10-15",format="%Y-%m-%d") & df$Date<=as.Date("2017-10-14",format="%Y-%m-%d"),"2016-2017",df$season)
+# df$season<-ifelse(df$Date>=as.Date("2017-10-15",format="%Y-%m-%d") & df$Date<=as.Date("2018-10-14",format="%Y-%m-%d"),"2017-2018",df$season)
+# df$season<-ifelse(df$Date>=as.Date("2018-10-15",format="%Y-%m-%d") & df$Date<=as.Date("2019-10-14",format="%Y-%m-%d"),"2018-2019",df$season)
+# df$season<-ifelse(df$Date>=as.Date("2019-10-15",format="%Y-%m-%d") & df$Date<=as.Date("2020-10-14",format="%Y-%m-%d"),"2019-2020",df$season)
+# df$season<-ifelse(df$Date>=as.Date("2020-10-15",format="%Y-%m-%d") & df$Date<=as.Date("2021-10-14",format="%Y-%m-%d"),"2020-2021",df$season)
+# df$season<-ifelse(df$Date>=as.Date("2021-10-15",format="%Y-%m-%d") & df$Date<=as.Date("2022-10-14",format="%Y-%m-%d"),"2021-2022",df$season)
+# df$season<-ifelse(df$Date>=as.Date("2022-10-15",format="%Y-%m-%d") & df$Date<=as.Date("2023-10-14",format="%Y-%m-%d"),"2022-2023",df$season)
+# df$season<-ifelse(df$Date>=as.Date("2023-10-15",format="%Y-%m-%d") & df$Date<=as.Date("2024-10-14",format="%Y-%m-%d"),"2023-2024",df$season)
+# df$season<-ifelse(df$Date>=as.Date("2024-10-15",format="%Y-%m-%d") & df$Date<=as.Date("2025-10-14",format="%Y-%m-%d"),"2024-2025",df$season)
+# 
+# removal$season<-NA
+# removal$season<-ifelse(removal$Date>=as.Date("2012-10-15",format="%Y-%m-%d") & removal$Date<=as.Date("2013-10-14",format="%Y-%m-%d"),"2012-2013",removal$season)
+# removal$season<-ifelse(removal$Date>=as.Date("2013-10-15",format="%Y-%m-%d") & removal$Date<=as.Date("2014-10-14",format="%Y-%m-%d"),"2013-2014",removal$season)
+# removal$season<-ifelse(removal$Date>=as.Date("2014-10-15",format="%Y-%m-%d") & removal$Date<=as.Date("2015-10-14",format="%Y-%m-%d"),"2014-2015",removal$season)
+# removal$season<-ifelse(removal$Date>=as.Date("2015-10-15",format="%Y-%m-%d") & removal$Date<=as.Date("2016-10-14",format="%Y-%m-%d"),"2015-2016",removal$season)
+# removal$season<-ifelse(removal$Date>=as.Date("2016-10-15",format="%Y-%m-%d") & removal$Date<=as.Date("2017-10-14",format="%Y-%m-%d"),"2016-2017",removal$season)
+# removal$season<-ifelse(removal$Date>=as.Date("2017-10-15",format="%Y-%m-%d") & removal$Date<=as.Date("2018-10-14",format="%Y-%m-%d"),"2017-2018",removal$season)
+# removal$season<-ifelse(removal$Date>=as.Date("2018-10-15",format="%Y-%m-%d") & removal$Date<=as.Date("2019-10-14",format="%Y-%m-%d"),"2018-2019",removal$season)
+# removal$season<-ifelse(removal$Date>=as.Date("2019-10-15",format="%Y-%m-%d") & removal$Date<=as.Date("2020-10-14",format="%Y-%m-%d"),"2019-2020",removal$season)
+# removal$season<-ifelse(removal$Date>=as.Date("2020-10-15",format="%Y-%m-%d") & removal$Date<=as.Date("2021-10-14",format="%Y-%m-%d"),"2020-2021",removal$season)
+# removal$season<-ifelse(removal$Date>=as.Date("2021-10-15",format="%Y-%m-%d") & removal$Date<=as.Date("2022-10-14",format="%Y-%m-%d"),"2021-2022",removal$season)
+# removal$season<-ifelse(removal$Date>=as.Date("2022-10-15",format="%Y-%m-%d") & removal$Date<=as.Date("2023-10-14",format="%Y-%m-%d"),"2022-2023",removal$season)
+# removal$season<-ifelse(removal$Date>=as.Date("2023-10-15",format="%Y-%m-%d") & removal$Date<=as.Date("2024-10-14",format="%Y-%m-%d"),"2023-2024",removal$season)
+# removal$season<-ifelse(removal$Date>=as.Date("2024-10-15",format="%Y-%m-%d") & removal$Date<=as.Date("2025-10-14",format="%Y-%m-%d"),"2024-2025",removal$season)
+
+#create id-season columns and isolate unique id-seasons 
+df<-df %>% mutate(id_season = paste(df$Snake_ID, "_",df$season, sep=""))
+removal<-removal %>% mutate(id_season = paste(removal$Snake_ID, "_",removal$season,sep=""))
+id.season<-unique(df$id_season)
+
+#create a column of standardized dates (standardized to 2025) for the purposes of filtering to a specific day range
+removal$month.day<-as.Date(removal$Date, format="%Y-%m-%d")
+removal$month.day<-format(removal$month.day,format="%m-%d")
+removal$month.day<-as.Date(removal$month.day, format="%m-%d")
+
+#filtering to select points within the defined breeding season
+# removal.nov<-removal %>% filter(removal$month.day<=as.Date("2025-04-15",format="%Y-%m-%d") | removal$month.day >=as.Date("2025-11-15",format="%Y-%m-%d")) 
+
+#create a summary table of sample size
+df.summ<-df %>% group_by(id_season) %>% summarise(n=n())
+
+#remove duplicate record
+df<-df %>% filter(!(df$id_season=="PYBI_96_2023-2024" & df$Date == as.Date("2024-01-26", format = "%Y-%m-%d")))
+df<-df %>% filter(!(df$id_season=="PYBI_98_2024-2025" & df$UTM_N == 1))
+df<-df %>% filter(!(df$id_season=="PYBI_23_2015-2016" & df$Date == as.Date("2016-03-11", format = "%Y-%m-%d")))
+
+#fix incorrect dates
+df$Date<-if_else(df$id_season=="PYBI_89_2023-2024" & df$Date == as.Date("2024-01-25",format = "%Y-%m-%d"), as.Date("2024-02-22",format = "%Y-%m-%d"),df$Date)
+df$Date<-if_else(df$id_season=="PYBI_89_2023-2024" & df$Date == as.Date("2024-02-23",format = "%Y-%m-%d"), as.Date("2024-02-22",format = "%Y-%m-%d"),df$Date)
+
+#fix duplicate time
+df$Time<-if_else(df$id_season=="PYBI_89_2023-2024" & df$Date == as.Date("2024-02-22",format = "%Y-%m-%d") & df$Location == "R",1600,df$Time)
+
+#Adding leading zero to time values that are not 4 digits
+df$Time<-as.integer(df$Time)
+df<-df %>% 
+  mutate(Time=sprintf("%04d", df$Time))
+
+#reformat date column
+df$Date<-as.Date(df$Date, format = "%Y-%m-%d") #%b=  abbreviated month, %d=days as a number, %y= 2 digit year
+
+#recreate timestamp column to reflect corrected dates
+df$timestamp<-paste(df$Date,df$Time) %>% ymd_hm() 
+
+#filter out rogue points
+df<-df %>% filter(df$Status != "rogue")
+
+#fix harriet sex point
+df$Snake_Sex<- if_else(df$Snake_ID=="PYBI_55","Female",df$Snake_Sex)
+
+#isolate male scouts
+df<-df %>% filter(df$Snake_Sex == "Male")
+
+```
+
+```{r filter removal df to only include points within RBNERR, include = FALSE}
+
+
+#change crs
+kml_boundary<-st_transform(kml_boundary, crs = 4269)
+
+#set API
+ggmap::register_google(key = "AIzaSyBeZDy6_OZBaN3ewQZxDmKgh8Xcq519IKQ")
+
+#create basemap
+base<-get_map(c(left=min(df$Long),bottom=min(df$Lat),right=max(df$Long),top=max(df$Lat)), source="google",maptype="satellite",zoom=11)
+base<-ggmap(base)
+base
+
+#creating a copy of df to turn into an spdf dataframe
+spdf.removals<-removal
+
+#converting point data to spatial points dataframe
+coordinates(spdf.removals) <- ~Long+Lat
+proj4string(spdf.removals) <- CRS("+proj=longlat +datum=NAD83")
+spdf.removals <- st_as_sf(spdf.removals,coords = 40:41)
+spdf.removals <- spdf.removals %>% 
+  st_transform(crs = 4269)
+
+#select only removal points within the polygon boundary
+RBNERR_removals<-spdf.removals[which(st_intersects(kml_boundary, spdf.removals, sparse = FALSE)), ]
+RBNERR_removals<-RBNERR_removals %>% arrange(Sentinel)
+
+#plot data
+base+
+  geom_sf(data = kml_boundary, aes(fill = Name),inherit.aes=FALSE,show.legend = FALSE)+
+  geom_sf(data = RBNERR_removals, aes(fill=Sentinel), show.legend = FALSE, size=2,  inherit.aes = FALSE)
+
+RBNERR_removal_df<-as.data.frame(RBNERR_removals) #convert sf to df object
+
+#convert northing to numeric column
+RBNERR_removal_df$Northing <- as.numeric(RBNERR_removal_df$Northing) 
+RBNERR_removal_df$Northing <- if_else(RBNERR_removal_df$Northing == 2822503, 2882503,RBNERR_removal_df$Northing)
+
+#create nov and oct removal dataframes
+removal.nov <- RBNERR_removal_df %>% 
+  filter(RBNERR_removal_df$month.day<=as.Date("2025-04-15",format="%Y-%m-%d") | 
+           RBNERR_removal_df$month.day >=as.Date("2025-11-15",format="%Y-%m-%d")) 
+
+removal.oct <- RBNERR_removal_df %>% 
+  filter(RBNERR_removal_df$month.day<=as.Date("2025-04-15",format="%Y-%m-%d") | 
+           RBNERR_removal_df$month.day >=as.Date("2025-10-15",format="%Y-%m-%d")) 
+
+##filter telemetry df to only include RBNERR animals
+
+#creating a copy of df to turn into an spdf dataframe
+spdf.telem<-df
+
+#converting point data to spatial points dataframe
+coordinates(spdf.telem) <- ~Long+Lat
+proj4string(spdf.telem) <- CRS("+proj=longlat +datum=NAD83")
+spdf.telem <- st_as_sf(spdf.telem,coords = 40:41)
+spdf.telem <- spdf.telem %>% 
+  st_transform(crs = 4269)
+
+#select only removal points within the polygon boundary
+RBNERR_telem<-spdf.telem[which(st_intersects(kml_boundary, spdf.telem, sparse = FALSE)), ]
+RBNERR_telem<-RBNERR_telem %>% arrange(Snake_Name)
+
+#plot data
+base+
+  geom_sf(data = kml_boundary, aes(fill = Name),inherit.aes=FALSE,show.legend = FALSE)+
+  geom_sf(data = RBNERR_telem, aes(fill=Snake_Name), show.legend = FALSE, size=2,  inherit.aes = FALSE)
+
+RBNERR_telem <- RBNERR_telem %>%
+  dplyr::mutate(lon = sf::st_coordinates(.)[,1],
+                lat = sf::st_coordinates(.)[,2])
+
+RBNERR_telem_df<-as.data.frame(RBNERR_telem)
+
+##create removal summary table and get removal stats
+scout_removals<-RBNERR_removal_df %>% dplyr::filter(RBNERR_removal_df$Sentinel != "Sweet Pea" & #remove female snakes from removal df
+                                                      RBNERR_removal_df$Sentinel != "Noosa" &
+                                                      RBNERR_removal_df$Sentinel != "Paula" &
+                                                      RBNERR_removal_df$Sentinel != "Sugar Pie" &
+                                                      RBNERR_removal_df$Sentinel != "Valentina" &
+                                                      RBNERR_removal_df$Sentinel != "Stella" &
+                                                      RBNERR_removal_df$Sentinel != "Snowflake" &
+                                                      RBNERR_removal_df$Sentinel != "Agatha" &
+                                                      RBNERR_removal_df$Sentinel != "Jill" &
+                                                      RBNERR_removal_df$Sentinel != "Joy" &
+                                                      RBNERR_removal_df$Sentinel != "Orra" &
+                                                      RBNERR_removal_df$Sentinel != "Uno" &
+                                                      RBNERR_removal_df$Sentinel != "Pandora" &
+                                                      RBNERR_removal_df$Sentinel != "Fiona" &
+                                                      RBNERR_removal_df$Sentinel != "Tresa" &
+                                                      RBNERR_removal_df$Sentinel != "Asha" &
+                                                      RBNERR_removal_df$Sentinel != "Leia" &
+                                                      RBNERR_removal_df$Sentinel != "Cuddles" &
+                                                      RBNERR_removal_df$Sentinel != "Lulu" &
+                                                      RBNERR_removal_df$Sentinel != "Willow" &
+                                                      RBNERR_removal_df$Sentinel != "Quarantina" &
+                                                      RBNERR_removal_df$Sentinel != "Harriet")
+
+# test to see how many removals are from females
+# removal_female<-removal %>% dplyr::filter(removal$Sentinel == "Sweet Pea" & #remove female snakes from removal df
+#                                           removal$Sentinel == "Noosa" &
+#                                           removal$Sentinel == "Paula" &
+#                                           removal$Sentinel == "Sugar Pie" &
+#                                           removal$Sentinel == "Valentina" &
+#                                           removal$Sentinel == "Stella" &
+#                                           removal$Sentinel == "Snowflake" &
+#                                           removal$Sentinel == "Agatha" &
+#                                           removal$Sentinel == "Jill" &
+#                                           removal$Sentinel == "Joy" &
+#                                           removal$Sentinel == "Orra" &
+#                                           removal$Sentinel == "Uno" &
+#                                           removal$Sentinel == "Pandora" &
+#                                           removal$Sentinel == "Fiona" &
+#                                           removal$Sentinel == "Tresa" &
+#                                           removal$Sentinel == "Asha" &
+#                                           removal$Sentinel == "Leia" &
+#                                           removal$Sentinel == "Cuddles" &
+#                                           removal$Sentinel == "Lulu" &
+#                                           removal$Sentinel == "Willow" &
+#                                           removal$Sentinel == "Quarantina" &
+#                                           removal$Sentinel == "Harriet"
+#)
+
+```
+
+
+
+```{r select just RBNERR points in summary.nov df, include = FALSE}
+
+#create a summary dataframe of just the male scouts tracked throughout the project
+males_tracked<-RBNERR_telem_df %>% group_by(Snake_Name,Snake_ID) %>% summarise(n=n())
+summary.nov$Snake_ID2<-str_before_nth(summary.nov$Snake_ID,"-",1) #remove T suffix
+summary.nov$Snake_ID2<-if_else(is.na(summary.nov$Snake_ID2),summary.nov$Snake_ID,summary.nov$Snake_ID2) #add snake ids that didn't have suffix
+
+scout_summary<-summary.nov %>% dplyr::filter(summary.nov$Snake_ID2 %in% males_tracked$Snake_ID) #filter summary table to only include male scouts from the RBNERR
+
+scout_summary<-scout_summary %>% dplyr::filter(scout_summary$Snake_ID %in% males_tracked$Snake_ID) #remove translocated data
+
+scout_summary<-scout_summary %>% dplyr::filter(id_season != "PYBI_52_2024-2025" &
+                                                 id_season != "PYBI_52_2023-2024" &
+                                                 id_season != "PYBI_52_2022-2023" &
+                                                 id_season != "PYBI_52_2020-2021" &
+                                                 id_season != "PYBI_52_2018-2019" &
+                                                 id_season != "PYBI_17_2016-2017" &
+                                                 id_season != "PYBI_63_2023-2024") #remove id-seasons of snakes that crossed US41 and had seasons outside of the study area.
+
+#amend trap days of snakes who crossed RBNERR boundary mid season
+scout_summary$trapdays.corrected.breeding.season <- if_else(scout_summary$id_season == "PYBI_52_2021-2022",scout_summary$trapdays.corrected.breeding.season-118,scout_summary$trapdays.corrected.breeding.season)
+scout_summary$trapdays.corrected.breeding.season <- if_else(scout_summary$id_season == "PYBI_52_2019-2020",scout_summary$trapdays.corrected.breeding.season-36,scout_summary$trapdays.corrected.breeding.season)
+
+#remove id-seasons of snakes that crossed US41 and had seasons outside of the study area.
+RBNERR_telem_df <- RBNERR_telem_df %>% dplyr::filter(id_season != "PYBI_52_2024-2025" &
+                                                 id_season != "PYBI_52_2023-2024" &
+                                                 id_season != "PYBI_52_2022-2023" &
+                                                 id_season != "PYBI_52_2020-2021" &
+                                                 id_season != "PYBI_52_2018-2019" &
+                                                 id_season != "PYBI_17_2016-2017" &
+                                                 id_season != "PYBI_63_2023-2024" &
+                                                 id_season != "PYBI_69_2024-2025")
+#remove translocated data points
+RBNERR_telem_df <- RBNERR_telem_df %>% dplyr::filter(Location != "T")
+
+#create a column of standardized dates (standardized to 2025) for the purposes of filtering to a specific day range
+RBNERR_telem_df$month.day<-as.Date(RBNERR_telem_df$Date, format="%Y-%m-%d")
+RBNERR_telem_df$month.day<-format(RBNERR_telem_df$month.day,format="%m-%d")
+RBNERR_telem_df$month.day<-as.Date(RBNERR_telem_df$month.day, format="%m-%d")
+
+#create nov and oct telemetry dfs
+df.nov<- RBNERR_telem_df %>%  
+  filter(RBNERR_telem_df$month.day<=as.Date("2025-04-15",format="%Y-%m-%d") | 
+           RBNERR_telem_df$month.day >=as.Date("2025-11-15",format="%Y-%m-%d")) 
+
+df.oct<- RBNERR_telem_df %>%  
+  filter(RBNERR_telem_df$month.day<=as.Date("2025-04-15",format="%Y-%m-%d") | 
+           RBNERR_telem_df$month.day >=as.Date("2025-10-15",format="%Y-%m-%d")) 
+
+
+```
+
+# RBNERR Sector Map
+
+```{r study area map,echo=FALSE, warning=FALSE,message=FALSE}
+
+library(ggmap)
+
+
+
+ggmap::register_google(key = "AIzaSyBeZDy6_OZBaN3ewQZxDmKgh8Xcq519IKQ")
+
+
+base<-get_map(c(left=min(RBNERR_telem_df$lon),
+                bottom=min(RBNERR_telem_df$lat),
+                right=max(RBNERR_telem_df$lon),
+                top=max(RBNERR_telem_df$lat)),
+              source="google",maptype="satellite",zoom=12)
+base<-ggmap(base)
+
+base + 
+  geom_point(data=RBNERR_telem_df, aes(x=lon,y=lat,color=Snake_ID))+
+  labs(x="Longitude",y="Latitude")+
+    theme(legend.position = "none")  # Removes the legend
+
+```
+
+
+<br>
+
+<br> 
+
+P value is in very bottom right of linear regression data output 
+
+
+```{r, creating removal summary tables, include = FALSE}
+##create removal summary table and get removal stats
+scout_removals.oct<-removal.oct %>% dplyr::filter(removal.oct$Sentinel != "Sweet Pea" & #remove female snakes from removal removal
+                                            removal.oct$Sentinel != "Noosa" &
+                                            removal.oct$Sentinel != "Paula" &
+                                            removal.oct$Sentinel != "Sugar Pie" &
+                                            removal.oct$Sentinel != "Valentina" &
+                                            removal.oct$Sentinel != "Stella" &
+                                            removal.oct$Sentinel != "Snowflake" &
+                                            removal.oct$Sentinel != "Agatha" &
+                                            removal.oct$Sentinel != "Jill" &
+                                            removal.oct$Sentinel != "Joy" &
+                                            removal.oct$Sentinel != "Orra" &
+                                            removal.oct$Sentinel != "Uno" &
+                                            removal.oct$Sentinel != "Pandora" &
+                                            removal.oct$Sentinel != "Fiona" &
+                                            removal.oct$Sentinel != "Tresa" &
+                                            removal.oct$Sentinel != "Asha" &
+                                            removal.oct$Sentinel != "Leia" &
+                                            removal.oct$Sentinel != "Cuddles" &
+                                            removal.oct$Sentinel != "Lulu" &
+                                            removal.oct$Sentinel != "Willow" &
+                                            removal.oct$Sentinel != "Quarantina" &
+                                            removal.oct$Sentinel != "Harriet")
+
+scout_removals.nov<-removal.nov %>% dplyr::filter(removal.nov$Sentinel != "Sweet Pea" & #remove female snakes from removal df
+                                            removal.nov$Sentinel != "Noosa" &
+                                            removal.nov$Sentinel != "Paula" &
+                                            removal.nov$Sentinel != "Sugar Pie" &
+                                            removal.nov$Sentinel != "Valentina" &
+                                            removal.nov$Sentinel != "Stella" &
+                                            removal.nov$Sentinel != "Snowflake" &
+                                            removal.nov$Sentinel != "Agatha" &
+                                            removal.nov$Sentinel != "Jill" &
+                                            removal.nov$Sentinel != "Joy" &
+                                            removal.nov$Sentinel != "Orra" &
+                                            removal.nov$Sentinel != "Uno" &
+                                            removal.nov$Sentinel != "Pandora" &
+                                            removal.nov$Sentinel != "Fiona" &
+                                            removal.nov$Sentinel != "Tresa" &
+                                            removal.nov$Sentinel != "Asha" &
+                                            removal.nov$Sentinel != "Leia" &
+                                            removal.nov$Sentinel != "Cuddles" &
+                                            removal.nov$Sentinel != "Lulu" &
+                                            removal.nov$Sentinel != "Willow" &
+                                            removal.nov$Sentinel != "Quarantina" &
+                                            removal.nov$Sentinel != "Harriet")
+```
+
+
+
+
+
+<!-- # October Total Stats -->
+
+```{r, creating the october removal summary table stats, include = FALSE}
+#summary stats total
+total <- data.frame("Total",n_distinct(scout_removals.oct), #number of individuals
+                    sum(scout_removals.oct$Weight_kg,na.rm=T), #total weight kg
+                    mean(scout_removals.oct$Weight_kg,na.rm=T), #mean weight kg
+                    "NA",
+                    "NA",
+                    mean(scout_removals.oct$SVL_cm,na.rm=T), #mean svl cm
+                    "NA",
+                    "NA")
+total <- total %>% mutate_if(is.numeric, round, digits=1) #round all numbers to a single decimal place
+
+#summary stats female removals
+Female <- data.frame("Female",n_distinct(scout_removals.oct$ID[scout_removals.oct$Sex =="Female"]), #number of individuals
+                     sum(scout_removals.oct$Weight_kg[scout_removals.oct$Sex == "Female"],na.rm=T), #total weight kg
+                     mean(scout_removals.oct$Weight_kg[scout_removals.oct$Sex == "Female"],na.rm=T), #mean weight kg
+                     min(scout_removals.oct$Weight_kg[scout_removals.oct$Sex == "Female"],na.rm=T), #min weight kg
+                     max(scout_removals.oct$Weight_kg[scout_removals.oct$Sex == "Female"],na.rm=T), #max weight kg
+                     mean(scout_removals.oct$SVL_cm[scout_removals.oct$Sex == "Female"],na.rm=T), #mean svl cm
+                     min(scout_removals.oct$SVL_cm[scout_removals.oct$Sex == "Female"],na.rm=T), #min svl cm
+                     max(scout_removals.oct$SVL_cm[scout_removals.oct$Sex == "Female"],na.rm=T)) #max svl cm
+
+Female <- Female %>% mutate_if(is.numeric, round, digits=1) #round all numbers to a single decimal place
+
+
+#summary stats Male removals
+Male <- data.frame("Male",n_distinct(scout_removals.oct$ID[scout_removals.oct$Sex =="Male"]), #number of individuals
+                     sum(scout_removals.oct$Weight_kg[scout_removals.oct$Sex == "Male"],na.rm=T), #total weight kg
+                     mean(scout_removals.oct$Weight_kg[scout_removals.oct$Sex == "Male"],na.rm=T), #mean weight kg
+                     min(scout_removals.oct$Weight_kg[scout_removals.oct$Sex == "Male"],na.rm=T), #min weight kg
+                     max(scout_removals.oct$Weight_kg[scout_removals.oct$Sex == "Male"],na.rm=T), #max weight kg
+                     mean(scout_removals.oct$SVL_cm[scout_removals.oct$Sex == "Male"],na.rm=T), #mean svl cm
+                     min(scout_removals.oct$SVL_cm[scout_removals.oct$Sex == "Male"],na.rm=T), #min svl cm
+                     max(scout_removals.oct$SVL_cm[scout_removals.oct$Sex == "Male"],na.rm=T)) #max svl cm
+
+Male <- Male %>% mutate_if(is.numeric, round, digits=1) #round all numbers to a single decimal place
+
+#create an object of column names
+column_names <- c("Sex of Removed Snake","Number of Snakes Removed","Total Weight (kg)","Mean Weight (kg)","Min Weight (kg)","Max Weight (kg)","Mean SVL (cm)","Min SVL (cm)","Max SVL (cm)")
+
+#assign column names to different dfs
+colnames(total)<-column_names
+colnames(Female)<-column_names
+colnames(Male)<-column_names
+
+#combine all dfs
+combined.overall <- rbind(Male,Female,total)
+
+#create the flextable
+ft1.oct <- flextable(combined.overall)
+ft1.oct <- set_caption(ft1.oct, caption = "Scout Python Removal Stats (Oct.15 - Apr.15)")
+ft1.oct <- add_header_row(ft1.oct,
+  colwidths = c(2, 4, 3),
+  values = c(NA, "Weight", "Length")) %>% 
+    align(align = "center", part = "header")
+ft1.oct
+save_as_docx(ft1.oct,path="../images/rbnerr_oct.total.docx")
+
+
+```
+
+<!-- <br> -->
+
+<!-- <br> -->
+
+<!-- # November Total Stats -->
+
+```{r, creating the november removal summary table stats, include = FALSE}
+#summary stats total
+total <- data.frame("Total",n_distinct(scout_removals.nov), #number of individuals
+                    sum(scout_removals.nov$Weight_kg,na.rm=T), #total weight kg
+                    mean(scout_removals.nov$Weight_kg,na.rm=T), #mean weight kg
+                    "NA",
+                    "NA",
+                    mean(scout_removals.nov$SVL_cm,na.rm=T), #mean svl cm
+                    "NA",
+                    "NA")
+total <- total %>% mutate_if(is.numeric, round, digits=1) #round all numbers to a single decimal place
+
+#summary stats female removals
+Female <- data.frame("Female",n_distinct(scout_removals.nov$ID[scout_removals.nov$Sex =="Female"]), #number of individuals
+                     sum(scout_removals.nov$Weight_kg[scout_removals.nov$Sex == "Female"],na.rm=T), #total weight kg
+                     mean(scout_removals.nov$Weight_kg[scout_removals.nov$Sex == "Female"],na.rm=T), #mean weight kg
+                     min(scout_removals.nov$Weight_kg[scout_removals.nov$Sex == "Female"],na.rm=T), #min weight kg
+                     max(scout_removals.nov$Weight_kg[scout_removals.nov$Sex == "Female"],na.rm=T), #max weight kg
+                     mean(scout_removals.nov$SVL_cm[scout_removals.nov$Sex == "Female"],na.rm=T), #mean svl cm
+                     min(scout_removals.nov$SVL_cm[scout_removals.nov$Sex == "Female"],na.rm=T), #min svl cm
+                     max(scout_removals.nov$SVL_cm[scout_removals.nov$Sex == "Female"],na.rm=T)) #max svl cm
+
+Female <- Female %>% mutate_if(is.numeric, round, digits=1) #round all numbers to a single decimal place
+
+
+#summary stats Male removals
+Male <- data.frame("Male",n_distinct(scout_removals.nov$ID[scout_removals.nov$Sex =="Male"]), #number of individuals
+                     sum(scout_removals.nov$Weight_kg[scout_removals.nov$Sex == "Male"],na.rm=T), #total weight kg
+                     mean(scout_removals.nov$Weight_kg[scout_removals.nov$Sex == "Male"],na.rm=T), #mean weight kg
+                     min(scout_removals.nov$Weight_kg[scout_removals.nov$Sex == "Male"],na.rm=T), #min weight kg
+                     max(scout_removals.nov$Weight_kg[scout_removals.nov$Sex == "Male"],na.rm=T), #max weight kg
+                     mean(scout_removals.nov$SVL_cm[scout_removals.nov$Sex == "Male"],na.rm=T), #mean svl cm
+                     min(scout_removals.nov$SVL_cm[scout_removals.nov$Sex == "Male"],na.rm=T), #min svl cm
+                     max(scout_removals.nov$SVL_cm[scout_removals.nov$Sex == "Male"],na.rm=T)) #max svl cm
+
+Male <- Male %>% mutate_if(is.numeric, round, digits=1) #round all numbers to a single decimal place
+
+#create an object of column names
+column_names <- c("Sex of Removed Snake","Number of Snakes Removed","Total Weight (kg)","Mean Weight (kg)","Min Weight (kg)","Max Weight (kg)","Mean SVL (cm)","Min SVL (cm)","Max SVL (cm)")
+
+#assign column names to different dfs
+colnames(total)<-column_names
+colnames(Female)<-column_names
+colnames(Male)<-column_names
+
+#combine all dfs
+combined.overall <- rbind(Male,Female,total)
+
+#create the flextable
+ft1.nov <- flextable(combined.overall)
+ft1.nov <- set_caption(ft1.nov, caption = "Scout Python Removal Stats (Nov.15 - Apr.15)")
+ft1.nov <- add_header_row(ft1.nov,
+  colwidths = c(2, 4, 3),
+  values = c(NA, "Weight", "Length")) %>% 
+    align(align = "center", part = "header")
+
+ft1.nov
+save_as_docx(ft1.nov,path="../images/rbnerr_nov.total.docx")
+
+```
+
+```{r annual stats table, include = FALSE}
+
+
+#summarizing removal data
+removal_sum.oct<-scout_removals.oct %>% 
+  dplyr::group_by(season) %>% 
+  dplyr::summarise(#n=n_distinct(Sentinel),
+                   males = sum(Sex == "Male"),
+                   females = sum(Sex == "Female"),
+                   Total = males + females,
+                   meanweight.male=mean(Weight_kg[Sex=="Male"],na.rm=T),
+                   meanweight.female=mean(Weight_kg[Sex=="Female"],na.rm=T))
+removal_sum.nov<-scout_removals.nov %>% 
+  dplyr::group_by(season) %>% 
+  dplyr::summarise(#n=n_distinct(Sentinel),
+                   males = sum(Sex == "Male"),
+                   females = sum(Sex == "Female"),
+                   Total = males + females,
+                   meanweight.male=mean(Weight_kg[Sex=="Male"],na.rm=T),
+                   meanweight.female=mean(Weight_kg[Sex=="Female"],na.rm=T))
+
+#create a summary dataframe of just the male scouts tracked throughout the project
+males_tracked<-df.oct %>% group_by(Snake_Name,Snake_ID) %>% summarise(n=n())
+
+summary.oct$Snake_ID2<-strex::str_before_nth(summary.oct$Snake_ID,"-",1) #remove T suffix
+
+summary.oct$Snake_ID2<-if_else(is.na(summary.oct$Snake_ID2),summary.oct$Snake_ID,summary.oct$Snake_ID2) #add snake ids that didn't have T suffix
+
+scout_summary.oct<-summary.oct %>% dplyr::filter(summary.oct$Snake_ID2 %in% males_tracked$Snake_ID) #filter summary table to only include male scouts 
+
+scout_summary.oct<-scout_summary.oct %>% dplyr::filter(scout_summary.oct$Snake_ID %in% males_tracked$Snake_ID) #remove translocated data
+
+#filter df to only include id_seasons that occur within the RBNERR telemetry df
+scout_summary.oct <- scout_summary.oct %>% dplyr::filter(scout_summary.oct$id_season %in% RBNERR_telem_df$id_season)
+
+males_tracked<-df.nov %>% group_by(Snake_Name,Snake_ID) %>% summarise(n=n())
+
+summary.nov$Snake_ID2<-strex::str_before_nth(summary.nov$Snake_ID,"-",1) #remove T suffix
+
+summary.nov$Snake_ID2<-if_else(is.na(summary.nov$Snake_ID2),summary.nov$Snake_ID,summary.nov$Snake_ID2) #add snake ids that didn't have T suffix
+
+scout_summary.nov<-summary.nov %>% dplyr::filter(summary.nov$Snake_ID2 %in% males_tracked$Snake_ID) #filter summary table to only include male scouts 
+
+scout_summary.nov<-scout_summary.nov %>% dplyr::filter(scout_summary.nov$Snake_ID %in% males_tracked$Snake_ID) #remove translocated data
+
+#filter df to only include id_seasons that occur within the RBNERR telemetry df
+scout_summary.nov <- scout_summary.nov %>% dplyr::filter(scout_summary.nov$id_season %in% RBNERR_telem_df$id_season)
+
+#summarise scout searches, number of scouts, and trap days per season
+scout_summary.oct$search<-as.numeric(scout_summary.oct$search) #change character to factor
+stat_sum.oct<-scout_summary.oct %>% 
+  dplyr::group_by(season) %>% 
+  dplyr::summarise(#scouts=n_distinct(Snake_ID2),
+     total.searches=sum(search,na.rm=T),
+     trapdays=sum(trapdays.corrected.breeding.season,na.rm=T))
+
+scout_summary.nov$search<-as.numeric(scout_summary.nov$search) #change character to factor
+stat_sum.nov<-scout_summary.nov %>% 
+  dplyr::group_by(season) %>% 
+  dplyr::summarise(#scouts=n_distinct(Snake_ID2),
+     total.searches=sum(search,na.rm=T),
+     trapdays=sum(trapdays.corrected.breeding.season,na.rm=T))
+               
+
+
+#calculating breeding season relocations
+breeding_season_summ.oct<-df.oct %>% 
+  dplyr::group_by(id_season) %>% 
+  mutate(n=n()) %>% 
+  summarise(n=mean(n),season=season) 
+breeding_season_summ.oct<-unique(breeding_season_summ.oct)%>% 
+  group_by(season) %>% 
+  summarise(n=mean(n))
+
+breeding_season_summ.nov<-df.nov %>% 
+  dplyr::group_by(id_season) %>% 
+  mutate(n=n()) %>% 
+  summarise(n=mean(n),season=season) 
+breeding_season_summ.nov<-unique(breeding_season_summ.nov)%>% 
+  group_by(season) %>% 
+  summarise(n=mean(n))
+
+#table of scouts tracked per season
+df.oct.scouts<-df.oct %>% dplyr::group_by(season) %>% summarise(Scouts = n_distinct(Snake_ID))
+df.nov.scouts<-df.nov %>% dplyr::group_by(season) %>% summarise(Scouts = n_distinct(Snake_ID))
+
+#merge datafrmaes in correct order
+annuals.oct<-merge(df.oct.scouts, removal_sum.oct, by=intersect(names(removal_sum.oct), names(stat_sum.oct)), all.x=TRUE)
+annuals.oct$Eggs<-NA #placeholder columns for later
+annuals.oct$Coverage<-NA #placeholder colujmns for later
+annuals.oct<-merge(annuals.oct, stat_sum.oct, by=intersect(names(removal_sum.oct), names(stat_sum.oct)), all.x=TRUE)
+annuals.oct<-merge(annuals.oct, breeding_season_summ.oct, by=intersect(names(removal_sum.oct), names(stat_sum.oct)), all.x=TRUE)
+
+annuals.nov<-merge(df.nov.scouts, removal_sum.nov, by=intersect(names(removal_sum.nov), names(stat_sum.nov)), all.x=TRUE)
+annuals.nov$Eggs<-NA #placeholder columns for later
+annuals.nov$Coverage<-NA #placeholder colujmns for later
+annuals.nov<-merge(annuals.nov, stat_sum.nov, by=intersect(names(removal_sum.nov), names(stat_sum.nov)), all.x=TRUE)
+annuals.nov<-merge(annuals.nov, breeding_season_summ.nov, by=intersect(names(removal_sum.nov), names(stat_sum.nov)), all.x=TRUE)
+
+#assign names to columns
+colnames<-c("Season","Number of Male Scouts Tracked","Total Males Removed","Total Females Removed","Total Pythons Removed","Average Size Male (kg)","Average Size Female (kg)","Total Eggs Removed","Coverage (sq km)","Total Scout Searches","Total Trap Days","Mean Individual Relocations Per Season")
+
+colnames(annuals.oct) <- colnames
+colnames(annuals.nov) <- colnames
+
+#round to a singlde decimal place
+annuals.oct <- annuals.oct %>% mutate_if(is.numeric, round, digits=1) #round all numbers to a single decimal place
+annuals.nov <- annuals.nov %>% mutate_if(is.numeric, round, digits=1) #round all numbers to a single decimal place
+
+
+```
+
+<!-- <br> -->
+
+<!-- <br> -->
+
+<!-- # October Seasonal Scout Stats -->
+
+```{r flextable of annual oct data, include = FALSE, ft.keepnext = FALSE}
+
+#create the flextable
+ft2.oct <- flextable(annuals.oct)
+ft2.oct <- set_caption(ft2.oct, caption = "Scout Python Seasonal Stats (Oct.15 - Apr.15)")
+ft2.oct<-ft2.oct %>% set_table_properties(layout = "autofit") #set table properties
+ft2.oct <-width(ft2.oct, j=2, width = 4)  # 'j' specifies the column, 'width' sets the width in inches
+
+# ft2.oct <- add_header_row(ft2.oct,
+#   colwidths = c(2, 4, 3),
+#   values = c(NA, "Weight", "Length")) %>% 
+#     align(align = "center", part = "header")
+
+ft2.oct
+save_as_docx(ft2.oct,path="../images/rbnerr_oct.seasonal.docx")
+
+```
+
+<!-- <br> -->
+
+<!-- <br> -->
+
+<!-- # November Seasonal Scout Stats   -->
+
+```{r flextable of annual nov data, include = FALSE, ft.keepnext = FALSE}
+
+#create the flextable
+ft2.nov <- flextable(annuals.nov)
+ft2.nov <- set_caption(ft2.nov, caption = "Scout Python Seasonal Stats (Nov.15 - Apr.15)")
+ft2.nov<-ft2.nov %>% set_table_properties(layout = "autofit") #set table properties
+ft2.nov <-width(ft2.nov, j=2, width = 4)  # 'j' specifies the column, 'width' sets the width in inches
+
+# ft2.nov <- add_header_row(ft2.nov,
+#   colwidths = c(2, 4, 3),
+#   values = c(NA, "Weight", "Length")) %>% 
+#     align(align = "center", part = "header")
+
+ft2.nov
+save_as_docx(ft2.nov,path="../images/rbnerr_nov.seasonal.docx")
+
+```
+
+
+```{r changes over time table, include = FALSE}
+
+# changes over time by tracked years (overlap, python removals)
+changes.over.time.oct<-scout_summary.oct %>% 
+  dplyr::mutate(total.snakes=males+females) %>% 
+  dplyr::group_by(tracked_years) %>% 
+  dplyr::summarise(mean.overlap = mean(overlap,na.rm=T),
+                   total.snake.removals=sum(total.snakes),
+                   n=n(),
+                   mean.snake.removals = mean(total.snakes)
+                   )
+
+changes.over.time.nov<-scout_summary.nov %>% 
+  dplyr::mutate(total.snakes=males+females) %>% 
+  dplyr::group_by(tracked_years) %>% 
+  dplyr::summarise(mean.overlap = mean(overlap,na.rm=T),
+                   total.snake.removals=sum(total.snakes),
+                    n=n(),
+                   mean.snake.removals = mean(total.snakes)
+                 )
+#round to one decimal
+changes.over.time.oct <- changes.over.time.oct %>% mutate_if(is.numeric, round, digits=1) #round all numbers to a single decimal place
+changes.over.time.nov <- changes.over.time.nov %>% mutate_if(is.numeric, round, digits=1) #round all numbers to a single decimal place
+
+#assign column names
+colnames <- c("Seasons Tracked","Mean Overlap", "Total Python Removals","Scouts Tracked","Mean Python Removals Per Scout")
+
+colnames(changes.over.time.oct) <- colnames
+colnames(changes.over.time.nov) <- colnames
+
+```
+
+<!-- <br> -->
+
+<!-- <br> -->
+
+<!-- #  Changes Over Time (Oct. 15 - Apr. 15) -->
+```{r create the oct flextable, include = FALSE}
+
+#create the flextable
+ft3.oct <- flextable(changes.over.time.oct)
+ft3.oct <- set_caption(ft3.oct, caption = "Changes Over Time (Oct.15 - Apr.15)")
+ft3.oct
+save_as_docx(ft3.oct,path="../images/rbnerr_oct.changes.docx")
+
+```
+
+<!-- <br> -->
+
+<!-- <br> -->
+
+<!-- #  Changes Over Time (Nov. 15 - Apr. 15)  -->
+```{r create the nov flextable, include = FALSE}
+
+#create the flextable
+ft3.nov <- flextable(changes.over.time.nov)
+ft3.nov <- set_caption(ft3.nov, caption = "Changes Over Time (Nov.15 - Apr.15)")
+ft3.nov
+save_as_docx(ft3.nov,path="../images/rbnerr_nov.changes.docx")
+
+```
+
+<br>
+
+<br>
+
+
+<!-- ```{r linear regression of years tracked vs WAKDE october, echo = FALSE, warning = FALSE, message = FALSE} -->
+<!-- library(ggplot2) -->
+<!-- summary(lm(scout_summary.oct$WAKDE_sqmi~scout_summary.oct$tracked_years,data=scout_summary.oct)) -->
+
+<!-- ggplot(scout_summary.oct,aes(x=tracked_years,y=WAKDE_sqmi))+ -->
+<!--   geom_point()+ -->
+<!--   geom_smooth(method="lm",se=FALSE)+ -->
+<!--   labs(x = "Years Tracked", y = "WAKDE Home Range (sq mi)", title = "October-April Breeding Season Ranges vs Years Tracked")+ -->
+<!--   theme_bw() -->
+
+<!-- ``` -->
+
+<!-- ```{r linear regression of years tracked vs WAKDE november, echo = FALSE, warning = FALSE, message = FALSE} -->
+<!-- summary(lm(scout_summary.nov$WAKDE_sqmi~scout_summary.nov$tracked_years,data=scout_summary.nov)) -->
+
+<!-- ggplot(scout_summary.nov,aes(x=tracked_years,y=WAKDE_sqmi))+ -->
+<!--   geom_point()+ -->
+<!--   geom_smooth(method="lm",se=FALSE)+ -->
+<!--   labs(x = "Years Tracked", y = "WAKDE Home Range (sq mi)", title = "November-April Breeding Season Ranges vs Years Tracked")+ -->
+<!--   theme_bw() -->
+<!-- ``` -->
+
+
+# Home Range Size and Overlap vs years tracked
+
+```{r plot of home range overlap vs tracked years, echo=FALSE, message=FALSE, warning=FALSE}
+summary(lm(overlap~tracked_years, data=scout_summary.nov))
+ggplot(data=scout_summary.nov,aes(y=overlap,x=tracked_years))+
+  geom_point()+
+  geom_smooth(method="lm",se=FALSE)+
+  labs(x = "Years Tracked", y = "wAKDE Home Range Overlap", title = "November-April Breeding Season Range Overlap vs Years Tracked")+
+  theme_bw()
+
+summary(lm(WAKDE_sqmi~tracked_years, data=scout_summary.nov))
+ggplot(data=scout_summary.nov,aes(y=WAKDE_sqmi,x=tracked_years))+
+  geom_point()+
+  geom_smooth(method="lm",se=FALSE)+
+  labs(x = "Years Tracked", y = "wAKDE Home Range (sqmi)", title = "November-April Breeding Season Range Size vs Years Tracked")+
+  theme_bw()
+```
+```{r creating a column of search effort and removals from the season before, include=FALSE}
+# Step 1: Extract individual ID and season start year
+scout_summary.nov <- scout_summary.nov %>%
+  separate(season, into = c("season_start", "season_end"), sep = "-", remove = FALSE)
+
+scout_summary.nov <- scout_summary.nov %>% 
+  mutate(total.removal = males+females)    # create a column for total removals
+
+scout_summary.nov$season_start<-as.numeric(scout_summary.nov$season_start)
+
+
+# Step 2: Create a version of the data for lag values
+search_lag <- scout_summary.nov %>%
+  dplyr::select(Snake_ID, season_start, search) %>%
+  dplyr::mutate(season_start = season_start + 1)  # This bumps the year forward for joining
+
+removal_lag <- scout_summary.nov %>%
+  dplyr::select(Snake_ID, season_start, females) %>%
+  dplyr::mutate(season_start = season_start + 1)  # This bumps the year forward for joining
+
+
+# Step 3: Join the lagged data to the main dataframe
+scout_summary.nov <- scout_summary.nov %>%
+  left_join(search_lag, by = c("Snake_ID", "season_start"), suffix = c("", "_lag")) %>%
+  rename(search_effort_lag = search_lag) %>% 
+  left_join(removal_lag, by = c("Snake_ID", "season_start"), suffix = c("", "_lag"))
+  #rename(search_effort_lag = removal_lag)
+```
+
+
+```{r overlap vs search effort, include=FALSE, warning=FALSE,message=FALSE}
+summary(lm(overlap~search, data=scout_summary.nov))
+ggplot(data=scout_summary.nov,aes(y=overlap,x=search))+
+  geom_point()+
+  geom_smooth(method="lm",se=FALSE)+
+  labs(x = "Searches", y = "wAKDE Home Range Overlap", title = "November-April Breeding Season Range Size vs Search Effort")+
+  theme_bw()
+
+summary(lm(overlap~search_effort_lag, data=scout_summary.nov))
+ggplot(data=scout_summary.nov,aes(y=overlap,x=search_effort_lag))+
+  geom_point()+
+  geom_smooth(method="lm",se=FALSE)+
+  labs(x = "Lag Searches", y = "wAKDE Home Range Overlap", title = "November-April Breeding Season Range Size vs Lag Search Effort")+
+  theme_bw()
+```
+
+<br>
+
+<br>
+
+<br>
+
+<br>
+
+
+# Home Range Size and Overlap vs female removals
+
+```{r overlap and range vs removals, echo = FALSE,message=FALSE, warning=FALSE}
+summary(lm(overlap~females, data=scout_summary.nov))
+ggplot(data=scout_summary.nov,aes(y=overlap,x=females))+
+  geom_point()+
+  geom_smooth(method="lm",se=FALSE)+
+  labs(x = "Female Removals", y = "wAKDE Home Range Overlap", title = "November-April Breeding Season Range Overlap vs Female Removals")+
+  theme_bw()
+
+summary(lm(WAKDE_sqmi~females, data=scout_summary.nov))
+ggplot(data=scout_summary.nov,aes(y=WAKDE_sqmi,x=females))+
+  geom_point()+
+  geom_smooth(method="lm",se=FALSE)+
+  labs(x = "Female Removals", y = "wAKDE Home Range (sqmi)", title = "November-April Breeding Season Range Size vs Female Removal")+
+  theme_bw()
+```
+
+
+
+```{r checking model assumptions and collinearity, include=FALSE}
+library(performance)
+mod.overlap<-lm(overlap~tracked_years, data=scout_summary.nov)
+mod.size<-lm(WAKDE_sqmi~tracked_years, data=scout_summary.nov)
+
+performance::check_model(mod.overlap)
+performance::check_model(mod.size)
+
+mod<-lm(overlap~tracked_years+(males+females)+search,data=scout_summary.nov)
+check_collinearity(mod)
+
+```
+
+
+```{r saving dataframes, include = FALSE}
+
+#remove columns
+removal.nov <- removal.nov %>% 
+  dplyr::select(!("geometry"))
+
+df.nov <- df.nov %>% 
+  dplyr::select(!(c("X","geometry")))
+
+write.csv(scout_summary.nov, file = ".\\data\\RBNERR\\scout_summary.nov.csv", row.names = FALSE)
+write.csv(df.nov, file = ".\\data\\RBNERR\\df.nov.csv", row.names = FALSE)
+write.csv(removal.nov, file = ".\\data\\RBNERR\\removal.nov.csv", row.names = FALSE)
+
+```
