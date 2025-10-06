@@ -412,4 +412,4 @@ ggplot(season.summ[3:13,],aes(y=females.removed, x=total.trap.days))+
   geom_smooth(method="lm")
 
 
-
+#this is the end of the script
